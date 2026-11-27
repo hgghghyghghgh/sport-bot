@@ -1,0 +1,9 @@
+version: '3.8'
+
+services:
+  sport_bot:
+    build: .
+    container_name: sport_bot
+    restart: always
+    env_file:
+      - .env
