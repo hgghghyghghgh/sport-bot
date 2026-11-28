@@ -471,6 +471,22 @@ async def _start_healthcheck_server() -> None:
         logger.warning("Could not bind healthcheck port: %s", exc)
 
 
+async def _keep_alive_task() -> None:
+    """Send an external HTTP ping every 7 minutes to keep Render instance awake 24/7."""
+    render_url = os.getenv("RENDER_EXTERNAL_URL") or "https://sport-bot-sq58.onrender.com"
+    if not render_url:
+        return
+    await asyncio.sleep(60)
+    while True:
+        try:
+            async with httpx.AsyncClient(timeout=15.0) as client:
+                r = await client.get(render_url)
+                logger.info("24/7 keep-alive ping to %s: HTTP %s", render_url, r.status_code)
+        except Exception as exc:
+            logger.warning("Keep-alive ping exception: %s", exc)
+        await asyncio.sleep(7 * 60)
+
+
 async def main() -> None:
     if not settings.telegram_token:
         raise RuntimeError("TELEGRAM_BOT_TOKEN is missing in .env")
@@ -478,6 +494,7 @@ async def main() -> None:
         raise RuntimeError("OPENROUTER_API_KEY is missing in .env")
 
     await _start_healthcheck_server()
+    asyncio.create_task(_keep_alive_task())
 
     bot = Bot(
         token=settings.telegram_token,
