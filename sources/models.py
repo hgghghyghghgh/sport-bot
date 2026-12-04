@@ -99,11 +99,20 @@ class BetRecommendation:
 
     @property
     def best_bet(self) -> str:
-        return self.bets[0].bet if self.bets else "1X / Фора"
+        return self.bets[0].bet if self.bets else "1X (Фора с запасом)"
+
+    @property
+    def best_odds(self) -> float:
+        if not self.bets or not self.bets[0].odds:
+            return 1.25
+        try:
+            return float(self.bets[0].odds.replace(",", "."))
+        except ValueError:
+            return 1.25
 
     @property
     def probability_pct(self) -> int:
-        return self.bets[0].probability_pct if self.bets else 70
+        return self.bets[0].probability_pct if self.bets else 75
 
     @property
     def confidence_label(self) -> str:
@@ -112,3 +121,22 @@ class BetRecommendation:
     @property
     def reasoning(self) -> str:
         return self.bets[0].reasoning if self.bets else ""
+
+
+@dataclass
+class CouponLeg:
+    """One match leg inside a generated betting coupon."""
+
+    match: MatchEvent
+    option: SingleBetOption
+
+
+@dataclass
+class BettingCoupon:
+    """Generated coupon combining high-probability legs."""
+
+    title: str
+    legs: list[CouponLeg] = field(default_factory=list)
+    total_odds: float = 1.0
+    combined_probability_pct: int = 0
+    note: str = ""

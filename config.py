@@ -18,6 +18,11 @@ class Settings:
     max_matches: int = 10
     time_windows_minutes: tuple[int, ...] = (20, 50)
 
+    # Strict odds constraints for coupon bets
+    min_odds: float = 1.20
+    max_odds: float = 1.80
+    max_events_per_match: int = 6
+
     # OpenRouter endpoints & ordered fallback models
     openrouter_chat_url: str = "https://openrouter.ai/api/v1/chat/completions"
     openrouter_decisions_url: str = "https://openrouter.ai/api/alpha/decisions"

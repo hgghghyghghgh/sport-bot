@@ -22,10 +22,10 @@ from aiogram.types import (
     ReplyKeyboardMarkup,
 )
 
-from ai_analyzer import AIAnalyzer
+from ai_analyzer import AIAnalyzer, build_coupons
 from config import settings
 from sources.aggregator import SportsAggregator
-from sources.models import BetRecommendation
+from sources.models import BetRecommendation, BettingCoupon
 
 logging.basicConfig(
     level=logging.INFO,
@@ -142,6 +142,32 @@ def _split_html_chunks(blocks: list[str], limit: int = 3800) -> list[str]:
     return chunks
 
 
+def _format_coupon_block(coupon: BettingCoupon, tz: ZoneInfo, now_utc: datetime, badge: str) -> str:
+    if not coupon.legs:
+        return ""
+    lines = [
+        f"{badge} <b>{html.escape(coupon.title)}</b>",
+        f"💹 Общий коэффициент купона: <b>{coupon.total_odds:.2f}</b> | "
+        f"Вероятность: <b>{coupon.combined_probability_pct}%</b>",
+    ]
+    if coupon.note:
+        lines.append(f"<i>{html.escape(coupon.note)}</i>")
+
+    for idx, leg in enumerate(coupon.legs, start=1):
+        ev = leg.match
+        opt = leg.option
+        local_dt = ev.start_time_utc.astimezone(tz)
+        mins_left = max(0, int(round(ev.minutes_until_start(now_utc))))
+        emoji = SPORT_EMOJI.get(ev.sport, "🏅")
+        lines.append(
+            f"  {idx}. {emoji} <code>{html.escape(ev.home_team)} — {html.escape(ev.away_team)}</code> "
+            f"({local_dt.strftime('%H:%M')}, +{mins_left} мин)\n"
+            f"     🎯 <b>{html.escape(opt.bet)}</b> • Кэф <b>{html.escape(opt.odds)}</b> "
+            f"• <b>{opt.probability_pct}%</b>"
+        )
+    return "\n".join(lines)
+
+
 def _format_recommendations(
     recs: list[BetRecommendation],
     window_minutes: int,
@@ -152,16 +178,26 @@ def _format_recommendations(
     tz = ZoneInfo(settings.timezone_name)
     now_utc = datetime.now(timezone.utc)
 
+    super_coupon, full_coupon = build_coupons(recs)
+
     fallback_badge = " (резервная модель)" if fallback_used else " (основная модель)"
     header_lines = [
-        f"🔥 <b>Аналитика ставок на ближайшие события (~{window_minutes} мин)</b>",
+        f"🎟 <b>Генератор купонов (~{window_minutes} мин) • Кэфы {settings.min_odds:.2f}–{settings.max_odds:.2f}</b>",
         f"🤖 ИИ-модель: <code>{html.escape(model_used)}</code>{fallback_badge}",
-        f"📌 Подобрано матчей: <b>{len(recs)}</b> (до 6 лучших событий на матч с кэфами)",
+        f"📌 Собрано матчей: <b>{len(recs)}</b> (огромная проходимость, кэф строго {settings.min_odds:.2f}–{settings.max_odds:.2f})",
     ]
     if note:
         header_lines.append(f"ℹ️ <i>{html.escape(note)}</i>")
 
     blocks: list[str] = ["\n".join(header_lines)]
+
+    super_block = _format_coupon_block(super_coupon, tz, now_utc, "🛡")
+    if super_block:
+        blocks.append(super_block)
+
+    full_block = _format_coupon_block(full_coupon, tz, now_utc, "🎟")
+    if full_block:
+        blocks.append(full_block)
 
     num_emojis = ["1️⃣", "2️⃣", "3️⃣", "4️⃣", "5️⃣", "6️⃣"]
 
@@ -201,13 +237,13 @@ def _format_recommendations(
             f"🌐 Откуда взята информация: <b>{html.escape(sources_str)}</b>"
             f"{odds_line}"
             f"{tips_block}\n\n"
-            f"🎯 <b>Проходимые варианты событий (топ-{len(rec.bets[:6])} с коэффициентами):</b>\n"
+            f"🎯 <b>Проходимые события в купон (топ-{len(rec.bets[:6])}, кэф 1.20–1.80):</b>\n"
             + "\n".join(bets_lines)
         )
         blocks.append(card)
 
     blocks.append(
-        "⚠️ <i>Дисклеймер: коэффициенты и вероятности сформированы ИИ на базе спортивных баз и сайтов прогнозов.</i>"
+        "⚠️ <i>Дисклеймер: купоны, коэффициенты и вероятности сформированы ИИ на базе открытой статистики и сайтов прогнозов.</i>"
     )
     return _split_html_chunks(blocks)
 
@@ -307,12 +343,13 @@ async def cmd_start(message: Message, state: FSMContext) -> None:
     uid = message.from_user.id if message.from_user else 0
     known_users.add(uid)
     welcome = (
-        "👋 <b>Спорт бот</b>\n\n"
+        "👋 <b>Спорт бот — Генератор купонов</b>\n\n"
         "Я сканирую спортивные базы и сайты прогнозов:\n"
         "• <b>365Scores, LiveScore, ESPN</b> (расписания, форма, таблицы, коэффициенты)\n"
         "• <b>LiveResult, LiveSport, Prognozist, 1vse-pro-sport, Sports.ru, Sportandbets, Betzona, Statarea, Vitibet</b> (аналитика и прогнозы экспертов)\n\n"
-        "Для каждого матча ИИ рассчитывает <b>от 3 до 5 (до 7) наиболее проходимых ставок</b> "
-        "с вероятностями и указанием, откуда взяты данные.\n\n"
+        f"🎟 Собираю готовые <b>купоны с огромной вероятностью прохода</b> "
+        f"и коэффициентами строго от <b>{settings.min_odds:.2f}</b> до <b>{settings.max_odds:.2f}</b> "
+        "(до 6 вариантов событий на каждый матч + копирование названия в 1 клик).\n\n"
         "Выберите окно времени до старта событий (<b>20</b> или <b>50 минут</b>):"
     )
     await message.answer(welcome, reply_markup=main_reply_keyboard(uid))
@@ -446,12 +483,13 @@ async def _start_healthcheck_server() -> None:
         async def handle_client(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
             try:
                 await reader.read(512)
+                body = b'{"status":"ok","bot":"online"}'
                 response = (
                     b"HTTP/1.1 200 OK\r\n"
                     b"Content-Type: application/json\r\n"
-                    b"Content-Length: 29\r\n"
-                    b"Connection: close\r\n\r\n"
-                    b'{"status":"ok","bot":"online"}'
+                    + f"Content-Length: {len(body)}\r\n".encode("ascii")
+                    + b"Connection: close\r\n\r\n"
+                    + body
                 )
                 writer.write(response)
                 await writer.drain()
